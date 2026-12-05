@@ -21,10 +21,25 @@ from homeassistant.util import dt as dt_util
 
 from . import engine
 from .calibration import TrvInfo, room_temperature, trv_setpoint
-from .const import DOMAIN, ISSUE_SENSOR_FAILED, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
+from .const import DOMAIN, ISSUE_SENSOR_FAILED, STORAGE_BACKUP_KEY, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
 from .learning import update_rate
 from .limiter import WriteLimiter
-from .model import ModelError, default_house, default_room, normalize_house, normalize_room, room_id_for
+from .model import (
+    ModelError,
+    active_plan,
+    clean_plan_name,
+    default_house,
+    find_plan,
+    load_room,
+    migrate_store_data,
+    new_plan,
+    normalize_house,
+    normalize_plan_content,
+    normalize_room,
+    plan_by_name_or_id,
+    room_id_for,
+    sync_mirror,
+)
 from .tado_mirror import TadoMirror
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,13 +74,26 @@ def _float(state: State | None) -> float | None:
         return None
 
 
+class AuraStore(Store):
+    """Storage mit Migration.  Version 1 → 2 ergänzt Zeitpläne und sichert vorher die alte Datei."""
+
+    async def _async_migrate_func(self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]) -> dict[str, Any]:
+        if old_major_version < 2:
+            backup = Store(self.hass, 1, STORAGE_BACKUP_KEY)
+            if await backup.async_load() is None:  # nie eine vorhandene Sicherung überschreiben
+                await backup.async_save(copy.deepcopy(old_data))
+            _LOGGER.info("Aura Klima: Speicher von Version %s auf %s migriert (Sicherung: %s)", old_major_version, STORAGE_VERSION, STORAGE_BACKUP_KEY)
+            return migrate_store_data(old_data)
+        return old_data
+
+
 class AuraKlimaCoordinator:
     """Hält Haus, Räume und Laufzeitzustand und regelt."""
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self.hass = hass
         self.entry_id = entry_id
-        self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._store: Store = AuraStore(hass, STORAGE_VERSION, STORAGE_KEY)
         self.house: dict[str, Any] = default_house()
         self.rooms: dict[str, dict[str, Any]] = {}
         self.runtime: dict[str, dict[str, Any]] = {}
@@ -92,8 +120,7 @@ class AuraKlimaCoordinator:
         self.house = {**default_house(), **data.get("house", {})}
         for raw in data.get("rooms", []):
             try:
-                room = normalize_room(raw, copy.deepcopy(default_room(raw["name"], raw.get("floor", ""), room_id=raw.get("id", ""))))
-                room["id"] = raw["id"]
+                room = load_room(raw)
             except (ModelError, KeyError) as err:
                 _LOGGER.warning("Raum übersprungen: %s", err)
                 continue
@@ -579,15 +606,85 @@ class AuraKlimaCoordinator:
         return self.house
 
     async def async_copy_plan(self, source: str, targets: list[str]) -> None:
+        """Wochenplan des aktiven Plans auf den aktiven Plan der Zielräume übertragen (Stufen bleiben je Raum)."""
         sched = copy.deepcopy(self.rooms[source]["schedule"])
         for rid in targets:
             if rid in self.rooms and rid != source:
-                self.rooms[rid]["schedule"] = copy.deepcopy(sched)
+                active_plan(self.rooms[rid])["schedule"] = copy.deepcopy(sched)
+                sync_mirror(self.rooms[rid])
                 if self.house.get("tado_mirror"):
                     await self.tado.push_plan(self.house, self.rooms[rid])
                 await self._async_evaluate(rid, dt_util.now())
         self._notify()
         self._save(1)
+
+    # --- Zeitpläne -------------------------------------------------------------------------------
+    def _room(self, rid: str) -> dict[str, Any]:
+        if rid not in self.rooms:
+            raise KeyError(rid)
+        return self.rooms[rid]
+
+    async def _plans_changed(self, rid: str, before: tuple[Any, Any]) -> None:
+        """Nach einer Planänderung: tado einmal bedienen (nur wenn sich der wirksame Plan änderte), neu regeln."""
+        room = self.rooms[rid]
+        if self.house.get("tado_mirror") and before != (room["schedule"], room["levels"]):
+            await self.tado.push_plan(self.house, room)
+        await self._reevaluate(rid)
+
+    async def async_plan_create(
+        self, rid: str, name: str | None = None, template: str | None = None, copy_from: str | None = None, activate: bool = False
+    ) -> dict[str, Any]:
+        """Neuer Plan: leer (Standard), aus ``template`` oder als Kopie von ``copy_from``."""
+        room = self._room(rid)
+        plan = new_plan(room, name, template, copy_from)  # prüft alles, bevor etwas geändert wird
+        before = (room["schedule"], room["levels"])
+        room["plans"].append(plan)
+        if activate:
+            room["active_plan"] = plan["id"]
+            sync_mirror(room)
+        await self._plans_changed(rid, before)
+        return copy.deepcopy(plan)
+
+    async def async_plan_update(
+        self, rid: str, plan_id: str, name: str | None = None, levels: dict[str, Any] | None = None, schedule: list[dict] | None = None
+    ) -> dict[str, Any]:
+        room = self._room(rid)
+        plan = find_plan(room, plan_id)
+        new_name = clean_plan_name(name, room, plan["id"]) if name is not None else plan["name"]
+        new_levels, new_schedule = normalize_plan_content(levels, schedule, plan)
+        before = (room["schedule"], room["levels"])
+        plan.update(name=new_name, levels=new_levels, schedule=new_schedule)
+        sync_mirror(room)
+        await self._plans_changed(rid, before)
+        return copy.deepcopy(plan)
+
+    async def async_plan_delete(self, rid: str, plan_id: str, replace_with: str | None = None) -> None:
+        room = self._room(rid)
+        plan = find_plan(room, plan_id)
+        if len(room["plans"]) <= 1:
+            raise ModelError("Der letzte Plan kann nicht gelöscht werden")
+        before = (room["schedule"], room["levels"])
+        if room["active_plan"] == plan["id"]:
+            if not replace_with:
+                raise ModelError("Der aktive Plan kann nur mit einem Ersatzplan gelöscht werden")
+            repl = find_plan(room, replace_with)
+            if repl["id"] == plan["id"]:
+                raise ModelError("Der Ersatzplan muss ein anderer Plan sein")
+            room["active_plan"] = repl["id"]
+        room["plans"].remove(plan)
+        sync_mirror(room)
+        await self._plans_changed(rid, before)
+
+    async def async_plan_activate(self, rid: str, plan_ref: str) -> dict[str, Any]:
+        """Plan (ID oder Name) aktivieren; wirkt sofort auf die Regelung."""
+        room = self._room(rid)
+        plan = plan_by_name_or_id(room, plan_ref)
+        if room["active_plan"] != plan["id"]:
+            before = (room["schedule"], room["levels"])
+            room["active_plan"] = plan["id"]
+            sync_mirror(room)
+            await self._plans_changed(rid, before)
+        return copy.deepcopy(plan)
 
     # --- Anzeige ---------------------------------------------------------------------------------
     def link_label(self, entity_id: str) -> str:

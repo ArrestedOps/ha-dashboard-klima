@@ -48,5 +48,25 @@
       "title": "Raumsensor in {room} ausgefallen",
       "description": "Der Raumsensor {entity} meldet keinen Wert. Aura Klima regelt vorübergehend nach dem Mittelwert der Thermostat-Fühler. Prüfe Batterie und Verbindung des Sensors."
     }
+  },
+  "services": {
+    "set_plan": {
+      "name": "Zeitplan umschalten",
+      "description": "Aktiviert einen Zeitplan eines Raums. Die Regelung wechselt sofort. Gib entweder die ID des Plans oder seinen Namen an.",
+      "fields": {
+        "room_id": {
+          "name": "Raum",
+          "description": "ID des Raums, zum Beispiel arbeitszimmer. Sie steht im Namen der Entität climate.aura_<raum>."
+        },
+        "plan_id": {
+          "name": "Plan-ID",
+          "description": "ID des Plans, zum Beispiel homeoffice."
+        },
+        "plan": {
+          "name": "Planname",
+          "description": "Name des Plans, zum Beispiel Schimmelschutz (Groß- und Kleinschreibung egal)."
+        }
+      }
+    }
   }
 }

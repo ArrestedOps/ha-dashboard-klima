@@ -4,7 +4,8 @@ from __future__ import annotations
 
 DOMAIN = "aura_klima"
 STORAGE_KEY = DOMAIN
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2  # 2: Räume haben mehrere Zeitpläne (``plans``)
+STORAGE_BACKUP_KEY = f"{DOMAIN}.backup_v1"
 
 FROST_TEMP = 7.0
 BOOST_TEMP = 25.0

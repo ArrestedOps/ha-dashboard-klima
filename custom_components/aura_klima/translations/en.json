@@ -48,5 +48,25 @@
       "title": "Room sensor in {room} failed",
       "description": "The room sensor {entity} reports no value. Aura Klima temporarily controls by the mean of the thermostat sensors. Check the battery and connection of the sensor."
     }
+  },
+  "services": {
+    "set_plan": {
+      "name": "Switch schedule",
+      "description": "Activates a schedule of a room. Control switches immediately. Give either the plan ID or its name.",
+      "fields": {
+        "room_id": {
+          "name": "Room",
+          "description": "ID of the room, for example arbeitszimmer. It is part of the entity name climate.aura_<room>."
+        },
+        "plan_id": {
+          "name": "Plan ID",
+          "description": "ID of the plan, for example homeoffice."
+        },
+        "plan": {
+          "name": "Plan name",
+          "description": "Name of the plan, for example Schimmelschutz (case does not matter)."
+        }
+      }
+    }
   }
 }

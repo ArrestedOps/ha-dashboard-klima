@@ -6,6 +6,7 @@ Reine Dictionaries, damit Storage, WebSocket und Oberfläche dasselbe JSON sprec
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from typing import Any
 
@@ -20,6 +21,9 @@ from .const import (
     SOURCES,
 )
 from .schedule import ScheduleError, default_schedule, validate_schedule
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ModelError(ValueError):
@@ -136,6 +140,11 @@ def default_house() -> dict[str, Any]:
     }
 
 
+DEFAULT_PLAN_ID = "standard"
+DEFAULT_PLAN_NAME = "Standard"
+PLAN_NAME_MAX = 40
+
+
 def default_room(name: str, floor: str = "", template: str = "wohnraum", room_id: str = "") -> dict[str, Any]:
     tpl = TEMPLATES.get(template, TEMPLATES["wohnraum"])
     return {
@@ -143,6 +152,9 @@ def default_room(name: str, floor: str = "", template: str = "wohnraum", room_id
         "name": name,
         "floor": floor,
         "homeoffice": False,
+        "plans": [{"id": DEFAULT_PLAN_ID, "name": DEFAULT_PLAN_NAME, "levels": dict(tpl["levels"]), "schedule": copy.deepcopy(tpl["schedule"])}],
+        "active_plan": DEFAULT_PLAN_ID,
+        # Spiegel des aktiven Plans (Engine und alte Clients lesen diese Felder)
         "levels": dict(tpl["levels"]),
         "schedule": copy.deepcopy(tpl["schedule"]),
         "mode": "auto",
@@ -286,11 +298,13 @@ def normalize_room(raw: dict[str, Any], current: dict[str, Any] | None = None, t
         raise ModelError(str(err)) from err
     base = current or default_room(clean["name"], clean.get("floor", ""), template, clean.get("id", ""))
     out = copy.deepcopy(base)
+    ensure_plans(out)
+    plan = active_plan(out)
     for key in ("name", "floor", "homeoffice", "mode", "source"):
         if key in clean:
             out[key] = clean[key]
-    if "levels" in clean:
-        out["levels"].update(clean["levels"])
+    if "levels" in clean:  # bearbeitet den aktiven Plan (Abwärtskompatibilität)
+        plan["levels"].update(clean["levels"])
     if "rules" in clean:
         out["rules"] = normalize_rules(clean["rules"], out["rules"])
     if "devices" in clean:
@@ -307,11 +321,169 @@ def normalize_room(raw: dict[str, Any], current: dict[str, Any] | None = None, t
             raise ModelError("Die Klimaanlage darf nicht gleichzeitig Thermostat sein")
     if "schedule" in clean:
         try:
-            out["schedule"] = validate_schedule(clean["schedule"], LEVELS)
+            plan["schedule"] = validate_schedule(clean["schedule"], LEVELS)
         except ScheduleError as err:
             raise ModelError(str(err)) from err
-    if not out.get("schedule"):
-        out["schedule"] = default_schedule()
+    if not plan.get("schedule"):
+        plan["schedule"] = default_schedule()
+    sync_mirror(out)
+    return out
+
+
+# --- Zeitpläne --------------------------------------------------------------------------------------
+def active_plan(room: dict[str, Any]) -> dict[str, Any]:
+    """Der aktive Plan eines Raums (Raum muss ``plans`` haben, siehe ``ensure_plans``)."""
+    for plan in room["plans"]:
+        if plan["id"] == room.get("active_plan"):
+            return plan
+    return room["plans"][0]
+
+
+def find_plan(room: dict[str, Any], plan_id: str) -> dict[str, Any]:
+    for plan in room["plans"]:
+        if plan["id"] == plan_id:
+            return plan
+    raise ModelError(f"Unbekannter Plan: {plan_id}")
+
+
+def plan_by_name_or_id(room: dict[str, Any], ref: str) -> dict[str, Any]:
+    """Plan nach ID oder (ohne Groß-/Kleinschreibung) nach Name."""
+    for plan in room["plans"]:
+        if plan["id"] == ref:
+            return plan
+    low = str(ref).strip().casefold()
+    for plan in room["plans"]:
+        if plan["name"].casefold() == low:
+            return plan
+    raise ModelError(f"Unbekannter Plan: {ref}")
+
+
+def sync_mirror(room: dict[str, Any]) -> None:
+    """``levels``/``schedule`` des Raums = Kopie des aktiven Plans."""
+    plan = active_plan(room)
+    room["active_plan"] = plan["id"]
+    room["levels"] = copy.deepcopy(plan["levels"])
+    room["schedule"] = copy.deepcopy(plan["schedule"])
+
+
+def ensure_plans(room: dict[str, Any]) -> bool:
+    """Migration/Reparatur: Raum ohne ``plans`` bekommt den Plan „Standard“ aus ``levels``/``schedule``.
+
+    Idempotent.  Gibt ``True`` zurück, wenn etwas geändert wurde.
+    """
+    changed = False
+    if not room.get("plans"):
+        levels = {**TEMPLATES["wohnraum"]["levels"], **(room.get("levels") or {})}
+        schedule = room.get("schedule") or default_schedule()
+        room["plans"] = [{"id": DEFAULT_PLAN_ID, "name": DEFAULT_PLAN_NAME, "levels": levels, "schedule": copy.deepcopy(schedule)}]
+        room["active_plan"] = DEFAULT_PLAN_ID
+        changed = True
+    if room.get("active_plan") not in {p["id"] for p in room["plans"]}:
+        room["active_plan"] = room["plans"][0]["id"]
+        changed = True
+    mirror = (room.get("levels"), room.get("schedule"))
+    sync_mirror(room)
+    return changed or mirror != (room["levels"], room["schedule"])
+
+
+def clean_plan_name(name: Any, room: dict[str, Any], own_id: str | None = None) -> str:
+    """Prüft einen Plannamen: 1–40 Zeichen, je Raum eindeutig."""
+    if not isinstance(name, str) or not name.strip():
+        raise ModelError("Der Plan braucht einen Namen")
+    name = " ".join(name.split())
+    if len(name) > PLAN_NAME_MAX:
+        raise ModelError(f"Der Name darf höchstens {PLAN_NAME_MAX} Zeichen haben")
+    if any(p["id"] != own_id and p["name"].casefold() == name.casefold() for p in room["plans"]):
+        raise ModelError(f"Es gibt schon einen Plan „{name}“")
+    return name
+
+
+def unique_plan_name(base: str, room: dict[str, Any]) -> str:
+    taken = {p["name"].casefold() for p in room["plans"]}
+    cand, n = base, 2
+    while cand.casefold() in taken:
+        cand, n = f"{base} {n}", n + 1
+    return cand
+
+
+def plan_id_for(name: str, taken: set[str]) -> str:
+    from homeassistant.util import slugify
+
+    base = slugify(name) or "plan"
+    cand, n = base, 2
+    while cand in taken:
+        cand, n = f"{base}_{n}", n + 1
+    return cand
+
+
+def normalize_plan_content(levels: Any, schedule: Any, base: dict[str, Any]) -> tuple[dict[str, float], list[dict]]:
+    """Stufen (Teil-Update auf ``base``) und Wochenplan prüfen."""
+    out_levels = dict(base["levels"])
+    if levels is not None:
+        try:
+            clean = vol.Schema({vol.Optional(k): _num(7, 30) for k in LEVELS}, extra=vol.REMOVE_EXTRA)(levels)
+        except vol.Invalid as err:
+            raise ModelError(str(err)) from err
+        out_levels.update(clean)
+    out_schedule = copy.deepcopy(base["schedule"])
+    if schedule is not None:
+        try:
+            out_schedule = validate_schedule(schedule, LEVELS)
+        except (ScheduleError, TypeError, AttributeError) as err:
+            raise ModelError(str(err)) from err
+    return out_levels, out_schedule
+
+
+def new_plan(room: dict[str, Any], name: str | None = None, template: str | None = None, copy_from: str | None = None) -> dict[str, Any]:
+    """Neuer Plan (nicht in den Raum eingetragen): leer, aus Vorlage oder als Kopie."""
+    if template and copy_from:
+        raise ModelError("Entweder Vorlage oder Kopie, nicht beides")
+    if copy_from:
+        src = find_plan(room, copy_from)
+        levels, schedule, default_name = copy.deepcopy(src["levels"]), copy.deepcopy(src["schedule"]), f"{src['name']} (Kopie)"
+    elif template:
+        if template not in TEMPLATES:
+            raise ModelError(f"Unbekannte Vorlage: {template}")
+        tpl = TEMPLATES[template]
+        levels, schedule, default_name = dict(tpl["levels"]), copy.deepcopy(tpl["schedule"]), template.capitalize()
+    else:
+        levels, schedule, default_name = dict(active_plan(room)["levels"]), default_schedule(), "Neuer Plan"
+    name = clean_plan_name(name, room) if name is not None else unique_plan_name(default_name, room)
+    return {"id": plan_id_for(name, {p["id"] for p in room["plans"]}), "name": name, "levels": levels, "schedule": schedule}
+
+
+def load_room(raw: dict[str, Any]) -> dict[str, Any]:
+    """Gespeicherten Raum laden und prüfen.  Ältere Räume ohne ``plans`` werden zu „Standard“ migriert."""
+    base = default_room(raw["name"], raw.get("floor", ""), room_id=raw.get("id", ""))
+    room = normalize_room({k: v for k, v in raw.items() if k not in ("id", "plans", "active_plan")}, base)
+    room["id"] = raw["id"]
+    # Ohne gespeicherte Pläne trägt normalize_room levels/schedule bereits in „Standard“ ein (= Migration)
+    plans: list[dict[str, Any]] = []
+    fallback = {"levels": TEMPLATES["wohnraum"]["levels"], "schedule": default_schedule()}
+    for p in raw.get("plans") or []:
+        try:
+            pid = str(p["id"])
+            if pid in {x["id"] for x in plans}:
+                raise ModelError("Plan-ID doppelt")
+            levels, schedule = normalize_plan_content(p.get("levels"), p.get("schedule"), fallback)
+            name = " ".join(str(p.get("name") or "").split())[:PLAN_NAME_MAX] or pid
+        except (ModelError, KeyError, TypeError, AttributeError) as err:
+            _LOGGER.warning("Plan in Raum %s übersprungen: %s", raw.get("id"), err)
+            continue
+        plans.append({"id": pid, "name": name, "levels": levels, "schedule": schedule})
+    if plans:
+        room["plans"] = plans
+        room["active_plan"] = raw.get("active_plan")
+    ensure_plans(room)
+    return room
+
+
+def migrate_store_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Storage Version 1 → 2: jeder Raum bekommt Pläne.  Nur ergänzen, nichts entfernen."""
+    out = copy.deepcopy(data)
+    for room in out.get("rooms", []):
+        if isinstance(room, dict):
+            ensure_plans(room)
     return out
 
 

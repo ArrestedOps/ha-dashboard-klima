@@ -20,6 +20,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, FROST_TEMP, ST_COOL, ST_HEAT, ST_OFF
 from .coordinator import AuraKlimaCoordinator
 from .entity import AuraRoomEntity
+from .model import active_plan
+
+# Ab HA 2026.11 heißen die Temperatur-Eigenschaften der ClimateEntity ``native_*`` (die alten Namen warnen).
+# hacs.json erlaubt noch 2026.1, wo es die neuen Namen nicht gibt: Der Zweig wird beim Import gewählt.
+NATIVE_TEMPERATURE = hasattr(ClimateEntity, "native_current_temperature")
 
 _MODE_TO_HVAC = {"auto": HVACMode.AUTO, "manual": HVACMode.HEAT, "off": HVACMode.OFF}
 _HVAC_TO_MODE = {v: k for k, v in _MODE_TO_HVAC.items()}
@@ -42,7 +47,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 class AuraRoomClimate(AuraRoomEntity, ClimateEntity):
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.AUTO, HVACMode.HEAT, HVACMode.OFF]
     _attr_preset_modes = [PRESET_BOOST]
     _attr_min_temp = FROST_TEMP
@@ -74,14 +78,34 @@ class AuraRoomClimate(AuraRoomEntity, ClimateEntity):
             return HVACAction.COOLING
         return HVACAction.HEATING if dec.state == ST_HEAT else HVACAction.IDLE
 
-    @property
-    def current_temperature(self) -> float | None:
+    def _current(self) -> float | None:
         return self.coordinator.status.get(self.room_id, {}).get("temp")
 
-    @property
-    def target_temperature(self) -> float | None:
+    def _target(self) -> float | None:
         dec = self._dec
         return dec.target if dec else None
+
+    if NATIVE_TEMPERATURE:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def native_current_temperature(self) -> float | None:
+            return self._current()
+
+        @property
+        def native_target_temperature(self) -> float | None:
+            return self._target()
+
+    else:  # HA vor 2026.11
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
+
+        @property
+        def current_temperature(self) -> float | None:
+            return self._current()
+
+        @property
+        def target_temperature(self) -> float | None:
+            return self._target()
 
     @property
     def preset_mode(self) -> str:
@@ -90,7 +114,9 @@ class AuraRoomClimate(AuraRoomEntity, ClimateEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         st = self.coordinator.room_status(self.room_id)
-        return {k: st.get(k) for k in ("level", "state", "reasons", "warnings", "source_now", "next_at", "next_level", "until") if k in st}
+        attrs = {k: st.get(k) for k in ("level", "state", "reasons", "warnings", "source_now", "next_at", "next_level", "until") if k in st}
+        attrs["plan"] = active_plan(self.room)["name"]
+        return attrs
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         if (t := kwargs.get(ATTR_TEMPERATURE)) is not None:

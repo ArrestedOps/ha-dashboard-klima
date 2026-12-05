@@ -1,0 +1,17 @@
+set_plan:
+  fields:
+    room_id:
+      required: true
+      example: arbeitszimmer
+      selector:
+        text:
+    plan_id:
+      required: false
+      example: homeoffice
+      selector:
+        text:
+    plan:
+      required: false
+      example: Schimmelschutz
+      selector:
+        text:

@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN, MODES, SOURCES, WS_PREFIX
 from .coordinator import AuraKlimaCoordinator
-from .model import ModelError
+from .model import TEMPLATES, ModelError
 
 
 def _coordinator(hass: HomeAssistant) -> AuraKlimaCoordinator | None:
@@ -43,7 +43,7 @@ def _with_coord(func):
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for cmd in (ws_get, ws_subscribe, ws_save_room, ws_delete_room, ws_save_house, ws_room_action, ws_copy_plan, ws_history):
+    for cmd in (ws_get, ws_subscribe, ws_save_room, ws_delete_room, ws_save_house, ws_room_action, ws_copy_plan, ws_history, ws_plan_create, ws_plan_update, ws_plan_delete, ws_plan_activate):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -152,3 +152,63 @@ async def ws_history(hass, connection, msg, coord) -> None:
     if msg["room_id"] not in coord.rooms:
         raise KeyError(msg["room_id"])
     connection.send_result(msg["id"], coord.history(msg["room_id"]))
+
+
+# --- Zeitpläne -------------------------------------------------------------------------------------
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PREFIX + "plan_create",
+        vol.Required("room_id"): str,
+        vol.Optional("name"): str,
+        vol.Optional("template"): vol.In(tuple(TEMPLATES)),
+        vol.Optional("copy_from"): str,
+        vol.Optional("activate", default=False): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+@_with_coord
+async def ws_plan_create(hass, connection, msg, coord) -> None:
+    """Neuer Plan: leer, aus ``template`` oder als Kopie von ``copy_from`` (Plan-ID desselben Raums)."""
+    plan = await coord.async_plan_create(msg["room_id"], msg.get("name"), msg.get("template"), msg.get("copy_from"), msg["activate"])
+    connection.send_result(msg["id"], {"plan_id": plan["id"], "name": plan["name"]})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_PREFIX + "plan_update",
+        vol.Required("room_id"): str,
+        vol.Required("plan_id"): str,
+        vol.Optional("name"): str,
+        vol.Optional("levels"): dict,
+        vol.Optional("schedule"): list,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+@_with_coord
+async def ws_plan_update(hass, connection, msg, coord) -> None:
+    """Plan umbenennen und/oder Stufen und Wochenplan ändern (Stufen als Teil-Update)."""
+    await coord.async_plan_update(msg["room_id"], msg["plan_id"], msg.get("name"), msg.get("levels"), msg.get("schedule"))
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_PREFIX + "plan_delete", vol.Required("room_id"): str, vol.Required("plan_id"): str, vol.Optional("replace_with"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+@_with_coord
+async def ws_plan_delete(hass, connection, msg, coord) -> None:
+    """Plan löschen.  Der letzte Plan nicht; der aktive nur mit ``replace_with`` (wird dann aktiviert)."""
+    await coord.async_plan_delete(msg["room_id"], msg["plan_id"], msg.get("replace_with"))
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): WS_PREFIX + "plan_activate", vol.Required("room_id"): str, vol.Required("plan_id"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+@_with_coord
+async def ws_plan_activate(hass, connection, msg, coord) -> None:
+    await coord.async_plan_activate(msg["room_id"], msg["plan_id"])
+    connection.send_result(msg["id"])
