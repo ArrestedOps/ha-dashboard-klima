@@ -1,0 +1,15 @@
+{
+  "domain": "aura_klima",
+  "name": "Aura Klima",
+  "version": "0.1.0",
+  "documentation": "https://github.com/ArrestedOps/ha-dashboard-klima",
+  "issue_tracker": "https://github.com/ArrestedOps/ha-dashboard-klima/issues",
+  "codeowners": [],
+  "config_flow": true,
+  "single_config_entry": true,
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "dependencies": ["http", "websocket_api"],
+  "after_dependencies": ["person", "zone", "weather", "sun"],
+  "requirements": []
+}

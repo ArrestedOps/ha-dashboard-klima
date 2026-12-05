@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Aura Klima",
+        "description": "Richtet die eigene Heizungs- und Klimasteuerung ein. Räume, Geräte, Zeitpläne und Regeln stellst du anschließend im Aura-Dashboard unter „Klima“ ein."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Aura Klima ist schon eingerichtet."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "target": {
+        "name": "Soll"
+      },
+      "level": {
+        "name": "Stufe",
+        "state": {
+          "nacht": "Nacht",
+          "eco": "Eco",
+          "komfort": "Komfort",
+          "kuehl": "Kühlen",
+          "frost": "Frostschutz",
+          "boost": "Boost",
+          "manuell": "Manuell"
+        }
+      },
+      "state": {
+        "name": "Status",
+        "state": {
+          "heat": "Heizt",
+          "idle": "Hält die Temperatur",
+          "window": "Fenster offen",
+          "kamin": "Kamin brennt",
+          "off": "Aus",
+          "summer": "Sommermodus",
+          "cool": "Kühlt",
+          "away": "Abwesend",
+          "boost": "Boost"
+        }
+      }
+    }
+  },
+  "issues": {
+    "sensor_failed": {
+      "title": "Raumsensor in {room} ausgefallen",
+      "description": "Der Raumsensor {entity} meldet keinen Wert. Aura Klima regelt vorübergehend nach dem Mittelwert der Thermostat-Fühler. Prüfe Batterie und Verbindung des Sensors."
+    }
+  }
+}

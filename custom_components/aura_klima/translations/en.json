@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Aura Klima",
+        "description": "Sets up the Aura Klima heating and climate control. Rooms, devices, schedules and rules are configured afterwards in the Aura dashboard (tab Klima)."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Aura Klima is already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "target": {
+        "name": "Soll"
+      },
+      "level": {
+        "name": "Stufe",
+        "state": {
+          "nacht": "Nacht",
+          "eco": "Eco",
+          "komfort": "Komfort",
+          "kuehl": "Kühlen",
+          "frost": "Frostschutz",
+          "boost": "Boost",
+          "manuell": "Manuell"
+        }
+      },
+      "state": {
+        "name": "Status",
+        "state": {
+          "heat": "Heizt",
+          "idle": "Hält die Temperatur",
+          "window": "Fenster offen",
+          "kamin": "Kamin brennt",
+          "off": "Aus",
+          "summer": "Sommermodus",
+          "cool": "Kühlt",
+          "away": "Abwesend",
+          "boost": "Boost"
+        }
+      }
+    }
+  },
+  "issues": {
+    "sensor_failed": {
+      "title": "Room sensor in {room} failed",
+      "description": "The room sensor {entity} reports no value. Aura Klima temporarily controls by the mean of the thermostat sensors. Check the battery and connection of the sensor."
+    }
+  }
+}
