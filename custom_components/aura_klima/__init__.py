@@ -7,14 +7,15 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 import voluptuous as vol
+from homeassistant.helpers import config_validation as cv
 
 from . import websocket_api
-from .const import DOMAIN
+from .const import DOMAIN, HEAT_LEVELS, SCENES
 from .coordinator import AuraKlimaCoordinator
 from .heartbeat import Heartbeat
 from .model import ModelError
 
-PLATFORMS = [Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS = [Platform.BUTTON, Platform.CLIMATE, Platform.SENSOR]
 
 
 SERVICE_SET_PLAN = "set_plan"
@@ -46,9 +47,57 @@ async def _async_set_plan(call: ServiceCall) -> None:
         raise ServiceValidationError(str(err)) from err
 
 
+SET_LEVEL_SCHEMA = vol.Schema(
+    {
+        vol.Required("room_id"): str,
+        vol.Required("level"): vol.In(HEAT_LEVELS),
+        vol.Optional("until", default="next"): vol.In(("next", "time")),
+        vol.Optional("time"): cv.time,
+    }
+)
+ROOM_SCHEMA = vol.Schema({vol.Required("room_id"): str})
+SCENE_SCHEMA = vol.Schema({vol.Optional("rooms"): vol.All(cv.ensure_list, [str])})
+
+
+def _coordinator(hass: HomeAssistant):
+    coord = next((d["coordinator"] for d in hass.data.get(DOMAIN, {}).values()), None)
+    if coord is None:
+        raise ServiceValidationError("Aura Klima ist nicht eingerichtet")
+    return coord
+
+
+async def _guarded(coro):
+    try:
+        return await coro
+    except KeyError as err:
+        raise ServiceValidationError(f"Unbekannter Raum: {err.args[0]}") from err
+    except ModelError as err:
+        raise ServiceValidationError(str(err)) from err
+
+
+async def _async_set_level(call: ServiceCall) -> None:
+    """``aura_klima.set_level``: Stufe bis zur nächsten Schaltung (oder bis zur Uhrzeit ``time``)."""
+    await _guarded(_coordinator(call.hass).async_set_level(call.data["room_id"], call.data["level"], call.data["until"], call.data.get("time")))
+
+
+async def _async_clear_level(call: ServiceCall) -> None:
+    await _guarded(_coordinator(call.hass).async_clear_level(call.data["room_id"]))
+
+
+def _scene_service(scene: str):
+    async def _handler(call: ServiceCall) -> None:
+        await _guarded(_coordinator(call.hass).async_scene(scene, call.data.get("rooms")))
+
+    return _handler
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     websocket_api.async_register(hass)
     hass.services.async_register(DOMAIN, SERVICE_SET_PLAN, _async_set_plan, schema=SET_PLAN_SCHEMA)
+    hass.services.async_register(DOMAIN, "set_level", _async_set_level, schema=SET_LEVEL_SCHEMA)
+    hass.services.async_register(DOMAIN, "clear_level", _async_clear_level, schema=ROOM_SCHEMA)
+    for scene in SCENES:
+        hass.services.async_register(DOMAIN, scene, _scene_service(scene), schema=SCENE_SCHEMA)
     return True
 
 

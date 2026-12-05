@@ -15,3 +15,53 @@ set_plan:
       example: Schimmelschutz
       selector:
         text:
+set_level:
+  fields:
+    room_id:
+      required: true
+      example: wohnen
+      selector:
+        text:
+    level:
+      required: true
+      example: nacht
+      selector:
+        select:
+          options:
+            - nacht
+            - eco
+            - komfort
+    until:
+      required: false
+      default: next
+      selector:
+        select:
+          options:
+            - next
+            - time
+    time:
+      required: false
+      example: "14:00"
+      selector:
+        time:
+clear_level:
+  fields:
+    room_id:
+      required: true
+      example: wohnen
+      selector:
+        text:
+good_night:
+  fields:
+    rooms:
+      required: false
+      selector:
+        text:
+          multiple: true
+good_morning:
+  fields:
+    rooms:
+      required: false
+      selector:
+        text:
+          multiple: true

@@ -18,6 +18,7 @@ from .const import (
     HOUSE_PLANS,
     LEVELS,
     MODES,
+    ROOM_SORTS,
     SOURCES,
 )
 from .schedule import ScheduleError, default_schedule, validate_schedule
@@ -137,6 +138,10 @@ def default_house() -> dict[str, Any]:
         "floors": list(DEFAULT_FLOORS),
         "homeoffice_from": 480,
         "homeoffice_to": 1020,
+        "room_sort": "floor",
+        "room_order": [],
+        "good_night_rooms": None,  # None = alle Räume
+        "good_morning_rooms": None,
     }
 
 
@@ -199,6 +204,10 @@ _HOUSE_SCHEMA = vol.Schema(
         vol.Optional("floors"): [vol.All(str, vol.Length(min=1, max=40))],
         vol.Optional("homeoffice_from"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1439)),
         vol.Optional("homeoffice_to"): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
+        vol.Optional("room_sort"): vol.In(ROOM_SORTS),
+        vol.Optional("room_order"): [vol.All(str, vol.Length(min=1, max=80))],
+        vol.Optional("good_night_rooms"): vol.Any(None, [vol.All(str, vol.Length(min=1, max=80))]),
+        vol.Optional("good_morning_rooms"): vol.Any(None, [vol.All(str, vol.Length(min=1, max=80))]),
     },
     extra=vol.REMOVE_EXTRA,
 )
@@ -484,6 +493,14 @@ def migrate_store_data(data: dict[str, Any]) -> dict[str, Any]:
     for room in out.get("rooms", []):
         if isinstance(room, dict):
             ensure_plans(room)
+    return out
+
+
+def migrate_house_v3(house: dict[str, Any]) -> dict[str, Any]:
+    """Storage Version 2 → 3: neue Haus-Felder mit Standardwerten; der Haus-Plan „Homeoffice“ gibt es in der Oberfläche nicht mehr."""
+    out = {**default_house(), **house}
+    if out.get("plan") == "home":
+        out["plan"] = "normal"
     return out
 
 

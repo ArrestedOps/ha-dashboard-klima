@@ -41,6 +41,14 @@
           "boost": "Boost"
         }
       }
+    },
+    "button": {
+      "good_night": {
+        "name": "Gute Nacht"
+      },
+      "good_morning": {
+        "name": "Guten Morgen"
+      }
     }
   },
   "issues": {
@@ -65,6 +73,58 @@
         "plan": {
           "name": "Planname",
           "description": "Name des Plans, zum Beispiel Schimmelschutz (Groß- und Kleinschreibung egal)."
+        }
+      }
+    },
+    "set_level": {
+      "name": "Stufe bis zur nächsten Schaltung",
+      "description": "Hält die Stufe Nacht, Eco oder Komfort in einem Raum bis zur nächsten Schaltung des aktiven Zeitplans (oder bis zu einer Uhrzeit). Ein Planwechsel, eine Handänderung, Boost oder clear_level beendet sie.",
+      "fields": {
+        "room_id": {
+          "name": "Raum",
+          "description": "ID des Raums, zum Beispiel arbeitszimmer."
+        },
+        "level": {
+          "name": "Stufe",
+          "description": "nacht, eco oder komfort."
+        },
+        "until": {
+          "name": "Bis",
+          "description": "next = nächste Schaltung im aktiven Plan (Standard), time = die Uhrzeit darunter."
+        },
+        "time": {
+          "name": "Uhrzeit",
+          "description": "Nur bei until = time: das nächste Mal, wenn diese Uhrzeit erreicht ist."
+        }
+      }
+    },
+    "clear_level": {
+      "name": "Stufe aufheben",
+      "description": "Beendet eine Stufe bis zur nächsten Schaltung, der Zeitplan übernimmt wieder.",
+      "fields": {
+        "room_id": {
+          "name": "Raum",
+          "description": "ID des Raums."
+        }
+      }
+    },
+    "good_night": {
+      "name": "Gute Nacht",
+      "description": "Setzt die Stufe Nacht bis zur nächsten Schaltung des jeweiligen Raums. Räume, die schon Nacht haben, bleiben unverändert, ausgeschaltete Räume werden übersprungen.",
+      "fields": {
+        "rooms": {
+          "name": "Räume",
+          "description": "IDs der Räume. Standard: die Auswahl in den Haus-Einstellungen, sonst alle Räume."
+        }
+      }
+    },
+    "good_morning": {
+      "name": "Guten Morgen",
+      "description": "Setzt die Stufe Komfort bis zur nächsten Schaltung des jeweiligen Raums. Räume, die schon Komfort haben, bleiben unverändert, ausgeschaltete Räume werden übersprungen.",
+      "fields": {
+        "rooms": {
+          "name": "Räume",
+          "description": "IDs der Räume. Standard: die Auswahl in den Haus-Einstellungen, sonst alle Räume."
         }
       }
     }

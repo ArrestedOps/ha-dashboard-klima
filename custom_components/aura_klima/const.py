@@ -4,8 +4,9 @@ from __future__ import annotations
 
 DOMAIN = "aura_klima"
 STORAGE_KEY = DOMAIN
-STORAGE_VERSION = 2  # 2: Räume haben mehrere Zeitpläne (``plans``)
+STORAGE_VERSION = 3  # 2: Räume haben mehrere Zeitpläne (``plans``); 3: Haus-Sortierung, Gute-Nacht-Auswahl
 STORAGE_BACKUP_KEY = f"{DOMAIN}.backup_v1"
+STORAGE_BACKUP_KEY_V2 = f"{DOMAIN}.backup_v2"
 
 FROST_TEMP = 7.0
 BOOST_TEMP = 25.0
@@ -19,7 +20,9 @@ LEVELS = ("nacht", "eco", "komfort", "kuehl")
 HEAT_LEVELS = ("nacht", "eco", "komfort")
 MODES = ("auto", "manual", "off")
 SOURCES = ("heizkoerper", "klima", "auto")
-HOUSE_PLANS = ("normal", "home", "urlaub")
+HOUSE_PLANS = ("normal", "home", "urlaub")  # "home" (Homeoffice) bleibt im Modell, die Oberfläche bietet es nicht mehr an
+ROOM_SORTS = ("floor", "name", "cold", "custom")
+SCENES = {"good_night": "nacht", "good_morning": "komfort"}  # Dienst/Knopf -> Stufe
 HEATING_SYSTEMS = ("unknown", "gas", "oil", "heatpump", "district")
 
 # Zustandscodes (die Oberfläche übersetzt sie)

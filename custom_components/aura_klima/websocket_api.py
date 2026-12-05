@@ -11,7 +11,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN, MODES, SOURCES, WS_PREFIX
+from .const import DOMAIN, HEAT_LEVELS, MODES, SCENES, SOURCES, WS_PREFIX
 from .coordinator import AuraKlimaCoordinator
 from .model import TEMPLATES, ModelError
 
@@ -43,7 +43,7 @@ def _with_coord(func):
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for cmd in (ws_get, ws_subscribe, ws_save_room, ws_delete_room, ws_save_house, ws_room_action, ws_copy_plan, ws_history, ws_plan_create, ws_plan_update, ws_plan_delete, ws_plan_activate):
+    for cmd in (ws_get, ws_subscribe, ws_save_room, ws_delete_room, ws_save_house, ws_room_action, ws_copy_plan, ws_history, ws_plan_create, ws_plan_update, ws_plan_delete, ws_plan_activate, ws_scene):
         websocket_api.async_register_command(hass, cmd)
 
 
@@ -102,7 +102,7 @@ async def ws_save_house(hass, connection, msg, coord) -> None:
     {
         vol.Required("type"): WS_PREFIX + "room_action",
         vol.Required("room_id"): str,
-        vol.Required("action"): vol.In(("set_mode", "set_target", "boost", "kamin", "source")),
+        vol.Required("action"): vol.In(("set_mode", "set_target", "boost", "kamin", "source", "level_until_next", "clear_level")),
         vol.Optional("value"): vol.Any(str, int, float, bool),
     }
 )
@@ -129,6 +129,12 @@ async def ws_room_action(hass, connection, msg, coord) -> None:
         if value not in SOURCES:
             raise ModelError("Ungültige Wärmequelle")
         await coord.async_set_source(rid, value)
+    elif action == "level_until_next":  # Stufe bis zur nächsten Schaltung im aktiven Plan
+        if value not in HEAT_LEVELS:
+            raise ModelError("Ungültige Stufe")
+        await coord.async_set_level(rid, value)
+    elif action == "clear_level":  # „Aufheben“
+        await coord.async_clear_level(rid)
     connection.send_result(msg["id"])
 
 
@@ -212,3 +218,14 @@ async def ws_plan_delete(hass, connection, msg, coord) -> None:
 async def ws_plan_activate(hass, connection, msg, coord) -> None:
     await coord.async_plan_activate(msg["room_id"], msg["plan_id"])
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_PREFIX + "scene", vol.Required("scene"): vol.In(tuple(SCENES)), vol.Optional("rooms"): [str]}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+@_with_coord
+async def ws_scene(hass, connection, msg, coord) -> None:
+    """Gute Nacht / Guten Morgen für die gewählten Räume (``rooms``, sonst Auswahl der Haus-Einstellungen, sonst alle)."""
+    connection.send_result(msg["id"], await coord.async_scene(msg["scene"], msg.get("rooms")))

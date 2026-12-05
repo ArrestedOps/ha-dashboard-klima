@@ -7,7 +7,7 @@ eines Raums (JSON-fähig).  Prioritäten (hoch nach niedrig):
 2. Fenster offen (nach Verzögerung)
 3. Kamin brennt (Heizung hält sich zurück)
 4. Kühlen (Klimaanlage) – nie gleichzeitig mit Heizen, Kompressorschutz
-5. Boost, Handänderung
+5. Boost, Handänderung, Stufe bis zur nächsten Schaltung (``level_override``)
 6. Plan mit Haus-Plan, Früher Start, Abwesenheit, Tür, Wetter
 7. Sommermodus (Heizen aus; Boost/Handänderung gehen vor)
 """
@@ -90,6 +90,7 @@ def new_runtime() -> dict[str, Any]:
     return {
         "override": None,
         "boost_until": None,
+        "level_override": None,
         "cooling": False,
         "ac_mode": None,
         "ac_changed": None,
@@ -115,6 +116,24 @@ def set_override(room: dict, rt: dict, target: float, now: datetime) -> None:
     until = hand_until(room, now)
     rt["override"] = {"target": round(float(target) * 2) / 2, "until": until.isoformat() if until else None}
     rt["boost_until"] = None
+    rt["level_override"] = None
+
+
+def switch_end(room: dict, now: datetime) -> datetime:
+    """Nächste Schaltung im aktiven Plan (nächster Stufenwechsel); ohne Wechsel Mitternacht."""
+    until = sched.resolve(room["schedule"], now).until
+    return until or (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+
+
+def set_level_override(room: dict, rt: dict, level: str, until: datetime) -> None:
+    """Stufe bis ``until`` festhalten (löst Handänderung und Boost ab)."""
+    rt["level_override"] = {"level": level, "until": until.isoformat(), "plan": room.get("active_plan")}
+    rt["override"] = None
+    rt["boost_until"] = None
+
+
+def clear_level_override(rt: dict) -> None:
+    rt["level_override"] = None
 
 
 def clear_override(rt: dict) -> None:
@@ -123,6 +142,7 @@ def clear_override(rt: dict) -> None:
 
 def start_boost(rt: dict, now: datetime) -> None:
     rt["boost_until"] = (now + timedelta(minutes=BOOST_MINUTES)).isoformat()
+    rt["level_override"] = None
 
 
 def stop_boost(rt: dict) -> None:
@@ -197,6 +217,10 @@ def decide(room: dict, house: dict, inp: Inputs, rt: dict) -> Decision:
         if room["mode"] == "manual":
             d.expire_manual = True
 
+    lo = rt.get("level_override")
+    if lo and (now >= _p(lo["until"]) or lo.get("plan") != room.get("active_plan") or lo["level"] not in levels):
+        rt["level_override"] = lo = None  # abgelaufen, anderer Plan oder Stufe gibt es nicht mehr
+
     active = sched.resolve(room["schedule"], now)
     d.next_at, d.next_level = active.until, active.next_level
     d.warnings = list(inp.device_warnings)
@@ -226,6 +250,10 @@ def decide(room: dict, house: dict, inp: Inputs, rt: dict) -> Decision:
         d.level, d.target = "manuell", ov["target"]
         d.until = _p(ov.get("until"))
         reasons.append("manual")
+    elif lo and mode != "off":
+        level = lo["level"]
+        d.level, d.target, d.until = level, levels[level], _p(lo["until"])
+        reasons.append("level")
     else:
         target = levels[level]
         plan = house.get("plan", "normal")

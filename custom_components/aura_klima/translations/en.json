@@ -41,6 +41,14 @@
           "boost": "Boost"
         }
       }
+    },
+    "button": {
+      "good_night": {
+        "name": "Good night"
+      },
+      "good_morning": {
+        "name": "Good morning"
+      }
     }
   },
   "issues": {
@@ -65,6 +73,58 @@
         "plan": {
           "name": "Plan name",
           "description": "Name of the plan, for example Schimmelschutz (case does not matter)."
+        }
+      }
+    },
+    "set_level": {
+      "name": "Set level until next switch",
+      "description": "Holds the level Night, Eco or Comfort in a room until the next switch of the active schedule (or until a given time). A schedule change, a manual change, boost or clear_level ends it.",
+      "fields": {
+        "room_id": {
+          "name": "Room",
+          "description": "Room ID, e.g. arbeitszimmer."
+        },
+        "level": {
+          "name": "Level",
+          "description": "nacht, eco or komfort."
+        },
+        "until": {
+          "name": "Until",
+          "description": "next = next switch in the active schedule (default), time = the time below."
+        },
+        "time": {
+          "name": "Time",
+          "description": "Only with until = time: the next time this clock time is reached."
+        }
+      }
+    },
+    "clear_level": {
+      "name": "Clear level",
+      "description": "Ends a level set until the next switch; the schedule takes over again.",
+      "fields": {
+        "room_id": {
+          "name": "Room",
+          "description": "Room ID."
+        }
+      }
+    },
+    "good_night": {
+      "name": "Good night",
+      "description": "Sets the level Night until the next switch of each room. Rooms that already have Night stay unchanged, rooms switched off are skipped.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "Room IDs. Default: the selection in the house settings, otherwise all rooms."
+        }
+      }
+    },
+    "good_morning": {
+      "name": "Good morning",
+      "description": "Sets the level Comfort until the next switch of each room. Rooms that already have Comfort stay unchanged, rooms switched off are skipped.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "Room IDs. Default: the selection in the house settings, otherwise all rooms."
         }
       }
     }

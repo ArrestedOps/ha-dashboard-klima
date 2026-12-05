@@ -6,7 +6,7 @@ import copy
 import logging
 import math
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.climate import ATTR_HVAC_MODES, ATTR_MAX_TEMP, ATTR_MIN_TEMP, ATTR_TARGET_TEMP_STEP
@@ -20,8 +20,9 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import engine
+from . import schedule as sched
 from .calibration import TrvInfo, room_temperature, trv_setpoint
-from .const import DOMAIN, ISSUE_SENSOR_FAILED, STORAGE_BACKUP_KEY, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
+from .const import DOMAIN, HEAT_LEVELS, ISSUE_SENSOR_FAILED, SCENES, STORAGE_BACKUP_KEY, STORAGE_BACKUP_KEY_V2, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
 from .learning import update_rate
 from .limiter import WriteLimiter
 from .model import (
@@ -31,6 +32,7 @@ from .model import (
     default_house,
     find_plan,
     load_room,
+    migrate_house_v3,
     migrate_store_data,
     new_plan,
     normalize_house,
@@ -75,16 +77,29 @@ def _float(state: State | None) -> float | None:
 
 
 class AuraStore(Store):
-    """Storage mit Migration.  Version 1 → 2 ergänzt Zeitpläne und sichert vorher die alte Datei."""
+    """Storage mit Migration.
+
+    Version 1 → 2 ergänzt Zeitpläne, Version 2 → 3 die Haus-Felder (Sortierung, Gute-Nacht-Auswahl) und nimmt den
+    Haus-Plan „Homeoffice“ zurück.  Vor jedem Schritt wird die alte Datei einmal gesichert (nie überschrieben).
+    """
+
+    async def _backup(self, key: str, data: dict[str, Any]) -> None:
+        backup = Store(self.hass, 1, key)
+        if await backup.async_load() is None:
+            await backup.async_save(copy.deepcopy(data))
 
     async def _async_migrate_func(self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]) -> dict[str, Any]:
+        data = old_data
         if old_major_version < 2:
-            backup = Store(self.hass, 1, STORAGE_BACKUP_KEY)
-            if await backup.async_load() is None:  # nie eine vorhandene Sicherung überschreiben
-                await backup.async_save(copy.deepcopy(old_data))
-            _LOGGER.info("Aura Klima: Speicher von Version %s auf %s migriert (Sicherung: %s)", old_major_version, STORAGE_VERSION, STORAGE_BACKUP_KEY)
-            return migrate_store_data(old_data)
-        return old_data
+            await self._backup(STORAGE_BACKUP_KEY, old_data)
+            data = migrate_store_data(data)
+        elif old_major_version < 3:
+            await self._backup(STORAGE_BACKUP_KEY_V2, old_data)
+        if old_major_version < 3:
+            data = copy.deepcopy(data)
+            data["house"] = migrate_house_v3(data.get("house") or {})
+            _LOGGER.info("Aura Klima: Speicher von Version %s auf %s migriert (Sicherung in %s)", old_major_version, STORAGE_VERSION, ".storage")
+        return data
 
 
 class AuraKlimaCoordinator:
@@ -507,6 +522,7 @@ class AuraKlimaCoordinator:
             engine.set_override(room, rt, dec.target if dec else 20.0, dt_util.now())
         if mode != "manual":
             engine.clear_override(rt)
+        engine.clear_level_override(rt)
         if mode == "off":
             engine.stop_boost(rt)
         room["mode"] = mode
@@ -537,6 +553,74 @@ class AuraKlimaCoordinator:
         self.rooms[rid]["source"] = source
         self.runtime[rid]["source"] = None
         await self._reevaluate(rid)
+
+    async def async_set_level(self, rid: str, level: str, until: str = "next", at: time | None = None) -> datetime:
+        """Stufe bis zur nächsten Schaltung im aktiven Plan (``until="next"``) oder bis zur Uhrzeit ``at`` (``until="time"``)."""
+        room = self._room(rid)
+        if level not in HEAT_LEVELS:
+            raise ModelError(f"Ungültige Stufe: {level}")
+        end = self._level_end(room, dt_util.now(), until, at)
+        self._apply_level(rid, level, end)
+        await self._reevaluate(rid)
+        return end
+
+    @staticmethod
+    def _level_end(room: dict[str, Any], now: datetime, until: str, at: time | None) -> datetime:
+        if until == "time":
+            if at is None:
+                raise ModelError("Für until=time fehlt die Uhrzeit")
+            end = now.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+            return end if end > now else end + timedelta(days=1)
+        if until != "next":
+            raise ModelError(f"Ungültiges until: {until}")
+        return engine.switch_end(room, now)
+
+    def _apply_level(self, rid: str, level: str, end: datetime) -> None:
+        room = self.rooms[rid]
+        engine.set_level_override(room, self.runtime[rid], level, end)
+        if room["mode"] in ("off", "manual"):
+            room["mode"] = "auto"  # die Stufe löst Aus und Handänderung ab
+
+    async def async_clear_level(self, rid: str) -> None:
+        self._room(rid)
+        engine.clear_level_override(self.runtime[rid])
+        await self._reevaluate(rid)
+
+    def scene_rooms(self, scene: str, rooms: list[str] | None = None) -> list[str]:
+        """Räume einer Szene: ausdrücklich genannte, sonst die Auswahl aus den Haus-Einstellungen, sonst alle."""
+        if rooms is not None:
+            for rid in rooms:
+                self._room(rid)
+            return list(dict.fromkeys(rooms))
+        chosen = self.house.get(f"{scene}_rooms")
+        return [rid for rid in self.rooms if chosen is None or rid in chosen]
+
+    async def async_scene(self, scene: str, rooms: list[str] | None = None) -> dict[str, Any]:
+        """Gute Nacht / Guten Morgen: Stufe bis zur nächsten Schaltung des jeweiligen Raums.
+
+        Räume, die schon diese Stufe haben (``unchanged``), bleiben unverändert; Räume in Betriebsart Aus (``skipped``) auch.
+        """
+        level = SCENES[scene]
+        now = dt_util.now()
+        out: dict[str, Any] = {"scene": scene, "level": level, "rooms": [], "unchanged": [], "skipped": []}
+        for rid in self.scene_rooms(scene, rooms):
+            room = self.rooms[rid]
+            if room["mode"] == "off":
+                out["skipped"].append(rid)
+                continue
+            dec = self.decisions.get(rid)
+            if (dec.level if dec else sched.resolve(room["schedule"], now).level) == level:
+                out["unchanged"].append(rid)
+                continue
+            end = engine.switch_end(room, now)
+            self._apply_level(rid, level, end)
+            out["rooms"].append({"room_id": rid, "until": end.isoformat()})
+        for item in out["rooms"]:
+            await self._async_evaluate(item["room_id"], now)
+        if out["rooms"]:
+            self._notify()
+            self._save(1)
+        return out
 
     async def async_save_room(self, raw: dict[str, Any], template: str = "wohnraum") -> dict[str, Any]:
         rid = raw.get("id")
@@ -569,6 +653,9 @@ class AuraKlimaCoordinator:
         if rid not in self.rooms:
             return
         del self.rooms[rid]
+        for key in ("room_order", "good_night_rooms", "good_morning_rooms"):
+            if isinstance(self.house.get(key), list):
+                self.house[key] = [x for x in self.house[key] if x != rid]
         self.runtime.pop(rid, None)
         self.decisions.pop(rid, None)
         self.status.pop(rid, None)
@@ -671,6 +758,7 @@ class AuraKlimaCoordinator:
             if repl["id"] == plan["id"]:
                 raise ModelError("Der Ersatzplan muss ein anderer Plan sein")
             room["active_plan"] = repl["id"]
+            engine.clear_level_override(self.runtime[rid])
         room["plans"].remove(plan)
         sync_mirror(room)
         await self._plans_changed(rid, before)
@@ -682,6 +770,7 @@ class AuraKlimaCoordinator:
         if room["active_plan"] != plan["id"]:
             before = (room["schedule"], room["levels"])
             room["active_plan"] = plan["id"]
+            engine.clear_level_override(self.runtime[rid])  # Planwechsel beendet „bis zur nächsten Schaltung“
             sync_mirror(room)
             await self._plans_changed(rid, before)
         return copy.deepcopy(plan)
@@ -710,6 +799,7 @@ class AuraKlimaCoordinator:
             "links": links,
             "override": rt.get("override"),
             "boost_until": rt.get("boost_until"),
+            "level_override": rt.get("level_override"),
             "kamin_manual": bool(rt.get("kamin_manual")),
             "rate": rt.get("rate"),
             "heat_minutes": round(acc.get("heat", 0) / 60) if acc.get("day") == today else 0,
