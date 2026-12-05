@@ -151,13 +151,15 @@ async def ws_copy_plan(hass, connection, msg, coord) -> None:
     connection.send_result(msg["id"])
 
 
-@websocket_api.websocket_command({vol.Required("type"): WS_PREFIX + "history", vol.Required("room_id"): str})
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_PREFIX + "history", vol.Required("room_id"): str, vol.Optional("range", default="24h"): vol.In(("24h", "7d"))}
+)
 @websocket_api.async_response
 @_with_coord
 async def ws_history(hass, connection, msg, coord) -> None:
     if msg["room_id"] not in coord.rooms:
         raise KeyError(msg["room_id"])
-    connection.send_result(msg["id"], coord.history(msg["room_id"]))
+    connection.send_result(msg["id"], coord.history(msg["room_id"], msg["range"]))
 
 
 # --- Zeitpläne -------------------------------------------------------------------------------------

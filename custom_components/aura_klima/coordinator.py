@@ -49,6 +49,9 @@ _LOGGER = logging.getLogger(__name__)
 SAMPLE_EVERY_S = 600
 HIST_EVERY_S = 300
 HIST_KEEP = 288
+LONG_EVERY_S = 1800
+LONG_KEEP = 336  # 7 Tage
+WIN_LOG_KEEP = 400
 LINKS = {
     "homekit_controller": "Lokal · HomeKit",
     "matter": "Lokal · Matter",
@@ -226,7 +229,7 @@ class AuraKlimaCoordinator:
                 rt = self.runtime.setdefault(rid, engine.new_runtime())
                 log = rt.setdefault("win_log", [])
                 log.append([start.isoformat(), end.isoformat()])
-                del log[:-60]
+                del log[:-WIN_LOG_KEEP]
 
     # --- Listener ------------------------------------------------------------------------------
     @callback
@@ -430,13 +433,13 @@ class AuraKlimaCoordinator:
             room["mode"] = "auto"
             self._save(1)
         self.decisions[rid] = dec
-        self._account(rid, rt, now, dt_s, dec, temp, inp)
+        self._account(rid, rt, now, dt_s, dec, temp, inp, hum)
         update_rate(rt, now, temp, dec.heating, dec.learning_paused)
         self._issues(room, failed)
         self.status[rid] = {"temp": temp, "humidity": hum, "inputs": inp}
         await self._async_apply(room, dec, temp, failed, now)
 
-    def _account(self, rid: str, rt: dict, now: datetime, dt_s: float, dec: engine.Decision, temp: float | None, inp: engine.Inputs) -> None:
+    def _account(self, rid: str, rt: dict, now: datetime, dt_s: float, dec: engine.Decision, temp: float | None, inp: engine.Inputs, hum: float | None = None) -> None:
         day = now.date().isoformat()
         acc = rt.get("acc")
         if not acc or acc.get("day") != day:
@@ -447,9 +450,28 @@ class AuraKlimaCoordinator:
             acc["ac"] += dt_s
         hist = rt.setdefault("hist", [])
         ts = now.timestamp()
+        ac_on = dec.ac_mode in ("heat", "cool")
+        win_open = inp.window_open_s is not None
+        hum_v = None if hum is None else round(hum, 1)
         if not hist or ts - hist[-1][0] >= HIST_EVERY_S:
-            hist.append([int(ts), temp, dec.target, int(dec.heating), int(dec.ac_mode in ("heat", "cool")), int(inp.window_open_s is not None)])
+            hist.append([int(ts), temp, dec.target, int(dec.heating), int(ac_on), int(win_open), hum_v])
             del hist[:-HIST_KEEP]
+        # 7 Tage in 30-Minuten-Schritten; Heizen, Klima und Fenster als Anteil 0..1 des Intervalls
+        acc_l = rt.get("hacc")
+        if not acc_l:
+            acc_l = rt["hacc"] = {"since": ts, "heat": 0.0, "ac": 0.0, "win": 0.0}
+        acc_l["heat"] += dt_s if dec.heating else 0.0
+        acc_l["ac"] += dt_s if ac_on else 0.0
+        acc_l["win"] += dt_s if win_open else 0.0
+        span = ts - acc_l["since"]
+        if span > 3 * LONG_EVERY_S:  # lange Pause (Neustart): Zähler verwerfen statt falsche Anteile zu speichern
+            rt["hacc"] = {"since": ts, "heat": 0.0, "ac": 0.0, "win": 0.0}
+        elif span >= LONG_EVERY_S:
+            frac = lambda v: round(min(1.0, v / span), 2)  # noqa: E731
+            long = rt.setdefault("hist_long", [])
+            long.append([int(ts), temp, dec.target, frac(acc_l["heat"]), frac(acc_l["ac"]), frac(acc_l["win"]), hum_v])
+            del long[:-LONG_KEEP]
+            rt["hacc"] = {"since": ts, "heat": 0.0, "ac": 0.0, "win": 0.0}
 
     def _issues(self, room: dict, failed: bool) -> None:
         iid = f"{ISSUE_SENSOR_FAILED}_{room['id']}"
@@ -837,7 +859,24 @@ class AuraKlimaCoordinator:
             "rooms": rooms,
         }
 
-    def history(self, rid: str) -> dict[str, Any]:
+    def history(self, rid: str, range_: str = "24h") -> dict[str, Any]:
+        """Ringpuffer eines Raums.  ``series``: [Zeit, Ist, Soll, heizt, Klima, Fenster, Luftfeuchte]; bei ``7d`` sind
+        heizt/Klima/Fenster Anteile 0..1 je 30-Minuten-Schritt.  ``windows``: Fenster-offen-Intervalle [von, bis] in Unix-Sekunden."""
         rt = self.runtime.get(rid, {})
-        return {"series": rt.get("hist", []), **{k: v for k, v in self.room_status(rid).items() if k in ("heat_minutes", "ac_minutes", "window_count", "window_minutes", "humidity")}}
-
+        now = dt_util.now()
+        span = 7 * 86400 if range_ == "7d" else 86400
+        t0 = now.timestamp() - span
+        series = [row for row in rt.get("hist_long" if range_ == "7d" else "hist", []) if row[0] >= t0]
+        windows: list[list[int]] = []
+        for a, b in rt.get("win_log", []):
+            start, end = datetime.fromisoformat(a).timestamp(), datetime.fromisoformat(b).timestamp()
+            if end >= t0:
+                windows.append([int(max(start, t0)), int(end)])
+        room = self.rooms[rid]
+        for eid in room["devices"]["windows"]:  # gerade offene Fenster
+            since = self._open_since.get(eid)
+            if since:
+                windows.append([int(max(since.timestamp(), t0)), int(now.timestamp())])
+        windows.sort()
+        stats = {k: v for k, v in self.room_status(rid).items() if k in ("heat_minutes", "ac_minutes", "window_count", "window_minutes", "humidity")}
+        return {"range": "7d" if range_ == "7d" else "24h", "step": LONG_EVERY_S if range_ == "7d" else HIST_EVERY_S, "series": series, "windows": windows, **stats}
