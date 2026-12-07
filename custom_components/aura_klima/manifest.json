@@ -1,7 +1,7 @@
 {
   "domain": "aura_klima",
   "name": "Aura Klima",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "documentation": "https://github.com/ArrestedOps/ha-dashboard-klima",
   "issue_tracker": "https://github.com/ArrestedOps/ha-dashboard-klima/issues",
   "codeowners": [],

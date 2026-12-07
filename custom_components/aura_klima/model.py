@@ -18,6 +18,8 @@ from .const import (
     HOUSE_PLANS,
     LEVELS,
     MODES,
+    PERM_LEVELS,
+    PERM_MODES,
     ROOM_SORTS,
     SOURCES,
 )
@@ -119,6 +121,58 @@ TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
+# --- Rechte ------------------------------------------------------------------------------------------
+# Zwei Stufen: ``operate`` (Bedienen: Temperatur, Modus, Zeitplan wählen, Gute Nacht/Morgen, Haus-Plan) und ``configure``
+# (Einrichten: Räume, Zeitpläne, Haus-Einstellungen).  Je Stufe ``mode`` all | admins | users (+ ``users`` = HA-Benutzer-IDs).
+# Administratoren dürfen immer.  Die Rechte selbst ändert nur ``aura_klima/save_permissions`` (Administrator).
+def default_permissions() -> dict[str, Any]:
+    return {level: {"mode": "all", "users": []} for level in PERM_LEVELS}
+
+
+_PERM_LEVEL_SCHEMA = vol.Schema(
+    {vol.Required("mode"): vol.In(PERM_MODES), vol.Optional("users"): [vol.All(str, vol.Length(min=1, max=64))]},
+    extra=vol.REMOVE_EXTRA,
+)
+_PERM_SCHEMA = vol.Schema({vol.Optional(level): _PERM_LEVEL_SCHEMA for level in PERM_LEVELS}, extra=vol.REMOVE_EXTRA)
+
+
+def normalize_permissions(raw: Any, current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Prüft Rechte (Teil-Updates je Stufe möglich) und liefert den neuen Stand; wirft ``ModelError``."""
+    try:
+        clean = _PERM_SCHEMA(raw)
+    except vol.Invalid as err:
+        raise ModelError(f"Ungültige Rechte: {err}") from err
+    out = {**default_permissions(), **copy.deepcopy(current or {})}
+    for level, rule in clean.items():
+        users = list(dict.fromkeys(rule["users"])) if "users" in rule else list(out[level].get("users", []))
+        out[level] = {"mode": rule["mode"], "users": users}
+    return out
+
+
+def sanitize_permissions(raw: Any) -> dict[str, Any]:
+    """Wie ``normalize_permissions``, aber tolerant (Laden, Migration): Fehlendes oder Kaputtes wird zum Standard „alle“."""
+    out = default_permissions()
+    if not isinstance(raw, dict):
+        return out
+    for level in PERM_LEVELS:
+        try:
+            out = normalize_permissions({level: raw[level]}, out) if level in raw else out
+        except ModelError:
+            out[level] = {"mode": "all", "users": []}
+    return out
+
+
+def has_permission(perms: dict[str, Any] | None, level: str, user_id: str | None, is_admin: bool) -> bool:
+    """Darf dieser Benutzer die Stufe nutzen?  Administratoren immer; sonst nach ``mode``."""
+    if is_admin:
+        return True
+    rule = (perms or {}).get(level) or default_permissions()[level]
+    mode = rule.get("mode", "all")
+    if mode == "all":
+        return True
+    return mode == "users" and user_id is not None and user_id in rule.get("users", [])
+
+
 def default_house() -> dict[str, Any]:
     return {
         "plan": "normal",
@@ -142,6 +196,7 @@ def default_house() -> dict[str, Any]:
         "room_order": [],
         "good_night_rooms": None,  # None = alle Räume
         "good_morning_rooms": None,
+        "permissions": default_permissions(),
     }
 
 
@@ -501,6 +556,13 @@ def migrate_house_v3(house: dict[str, Any]) -> dict[str, Any]:
     out = {**default_house(), **house}
     if out.get("plan") == "home":
         out["plan"] = "normal"
+    return out
+
+
+def migrate_house_v4(house: dict[str, Any]) -> dict[str, Any]:
+    """Storage Version 3 → 4: ``permissions`` ergänzen (Standard: beide Stufen „alle“).  Nichts anderes ändert sich."""
+    out = {**default_house(), **house}
+    out["permissions"] = sanitize_permissions(house.get("permissions"))
     return out
 
 

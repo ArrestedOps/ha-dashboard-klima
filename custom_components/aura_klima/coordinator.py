@@ -22,7 +22,7 @@ from homeassistant.util import dt as dt_util
 from . import engine
 from . import schedule as sched
 from .calibration import TrvInfo, room_temperature, trv_setpoint
-from .const import DOMAIN, HEAT_LEVELS, ISSUE_SENSOR_FAILED, SCENES, STORAGE_BACKUP_KEY, STORAGE_BACKUP_KEY_V2, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
+from .const import DOMAIN, HEAT_LEVELS, ISSUE_SENSOR_FAILED, SCENES, STORAGE_BACKUP_KEY, STORAGE_BACKUP_KEY_V2, STORAGE_BACKUP_KEY_V3, STORAGE_KEY, STORAGE_VERSION, TICK_SECONDS
 from .learning import update_rate
 from .limiter import WriteLimiter
 from .model import (
@@ -33,13 +33,16 @@ from .model import (
     find_plan,
     load_room,
     migrate_house_v3,
+    migrate_house_v4,
     migrate_store_data,
     new_plan,
     normalize_house,
+    normalize_permissions,
     normalize_plan_content,
     normalize_room,
     plan_by_name_or_id,
     room_id_for,
+    sanitize_permissions,
     sync_mirror,
 )
 from .tado_mirror import TadoMirror
@@ -83,7 +86,7 @@ class AuraStore(Store):
     """Storage mit Migration.
 
     Version 1 → 2 ergänzt Zeitpläne, Version 2 → 3 die Haus-Felder (Sortierung, Gute-Nacht-Auswahl) und nimmt den
-    Haus-Plan „Homeoffice“ zurück.  Vor jedem Schritt wird die alte Datei einmal gesichert (nie überschrieben).
+    Haus-Plan „Homeoffice“ zurück, Version 3 → 4 die Rechte (``house.permissions``, Standard: alle).  Vor jedem Schritt wird die alte Datei einmal gesichert (nie überschrieben).
     """
 
     async def _backup(self, key: str, data: dict[str, Any]) -> None:
@@ -98,9 +101,13 @@ class AuraStore(Store):
             data = migrate_store_data(data)
         elif old_major_version < 3:
             await self._backup(STORAGE_BACKUP_KEY_V2, old_data)
-        if old_major_version < 3:
+        elif old_major_version < 4:
+            await self._backup(STORAGE_BACKUP_KEY_V3, old_data)
+        if old_major_version < 4:
             data = copy.deepcopy(data)
-            data["house"] = migrate_house_v3(data.get("house") or {})
+            if old_major_version < 3:
+                data["house"] = migrate_house_v3(data.get("house") or {})
+            data["house"] = migrate_house_v4(data.get("house") or {})
             _LOGGER.info("Aura Klima: Speicher von Version %s auf %s migriert (Sicherung in %s)", old_major_version, STORAGE_VERSION, ".storage")
         return data
 
@@ -136,6 +143,7 @@ class AuraKlimaCoordinator:
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.house = {**default_house(), **data.get("house", {})}
+        self.house["permissions"] = sanitize_permissions(self.house.get("permissions"))
         for raw in data.get("rooms", []):
             try:
                 room = load_room(raw)
@@ -713,6 +721,13 @@ class AuraKlimaCoordinator:
         self._notify()
         self._save(1)
         return self.house
+
+    async def async_save_permissions(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Rechte ändern (nur über ``aura_klima/save_permissions``, Administrator).  Teil-Updates je Stufe."""
+        self.house["permissions"] = normalize_permissions(raw, self.house.get("permissions"))
+        self._notify()
+        self._save(1)
+        return self.house["permissions"]
 
     async def async_copy_plan(self, source: str, targets: list[str]) -> None:
         """Wochenplan des aktiven Plans auf den aktiven Plan der Zielräume übertragen (Stufen bleiben je Raum)."""
